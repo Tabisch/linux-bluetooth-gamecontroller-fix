@@ -62,7 +62,13 @@ sudo ./install.sh --reload
    CRCs match the stock module (so `btusb`, `hidp`, … keep working),
 4. installs it with DKMS, so it is **rebuilt automatically for every new
    kernel** that `dnf` installs,
-5. with `--reload`, swaps the module in without a reboot. Without it, just reboot.
+5. installs a small boot service, `bt-l2cap-encrypt-fix.service`. If the
+   rebuild didn't happen while the kernel was being updated (for example,
+   GNOME Software's offline updates run without network, so the source can't be
+   downloaded), it builds the module on the next boot once the network is up
+   and swaps it in. The first boot on a new kernel can then take a few minutes
+   before the fix is active.
+6. with `--reload`, swaps the module in without a reboot. Without it, just reboot.
 
 Check the state any time:
 
@@ -118,8 +124,20 @@ connection, so it is the better long-term fix.
 - The source comes from the upstream stable tag that matches your kernel
   version. Fedora normally carries no Bluetooth patches, and the build refuses to
   install if the exported symbols don't match the running kernel.
-- A new kernel needs network access once while `dnf` installs it, to download
-  its source. If that fails, the stock module is used until you run
-  `sudo dkms autoinstall`.
+- A new kernel needs network access once, to download its source. If that
+  isn't possible while the kernel is installed, the boot service catches up on
+  the next boot.
+
+### If the fix stops working after an update
+
+Run `./install.sh --status`. If it shows that nothing is installed for the
+running kernel, look at what the boot service did:
+
+```bash
+journalctl -b -u bt-l2cap-encrypt-fix
+```
+
+Installs made before the boot service existed don't have it. Pull the latest
+version and run `sudo ./install.sh --reload` again to add it.
 - To build from a local kernel tree instead of downloading, set
   `BT_FIX_KERNEL_SRC=/path/to/linux`.

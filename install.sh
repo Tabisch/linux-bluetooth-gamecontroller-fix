@@ -10,7 +10,8 @@ NAME=bt-l2cap-encrypt-fix
 VERSION=$(sed -n 's/^PACKAGE_VERSION="\(.*\)"/\1/p' "$(dirname "$0")/dkms.conf")
 HERE=$(cd "$(dirname "$0")" && pwd)
 KVER=$(uname -r)
-DEPMOD_CONF=/etc/depmod.d/$NAME.conf
+LIBEXEC=/usr/local/libexec/$NAME
+UNIT=/etc/systemd/system/$NAME.service
 
 say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[33mwarning:\033[0m %s\n' "$*" >&2; }
@@ -32,31 +33,14 @@ status() {
 	else
 		echo "state:             bluetooth module not loaded"
 	fi
-	command -v dkms >/dev/null && dkms status "$NAME" || true
-}
-
-reload_bluetooth() {
-	say "Reloading the Bluetooth modules"
-	local mods=()
-	collect() {
-		local m=$1 h
-		for h in /sys/module/"$m"/holders/*; do
-			[[ -e $h ]] && collect "$(basename "$h")"
-		done
-		mods+=("$m")
-	}
-	[[ -d /sys/module/bluetooth ]] && collect bluetooth
-	systemctl stop bluetooth.service || true
-	for m in "${mods[@]}"; do
-		modprobe -r "$m" 2>/dev/null || rmmod "$m" 2>/dev/null || true
-	done
-	if [[ -d /sys/module/bluetooth ]]; then
-		warn "could not unload the old bluetooth module (still in use); please reboot"
+	echo "boot check:        $(systemctl is-enabled "$NAME.service" 2>/dev/null || echo missing)"
+	if command -v dkms >/dev/null; then
+		echo
+		echo "DKMS builds:"
+		dkms status "$NAME" | sed 's/^/  /'
+		dkms status "$NAME" -k "$KVER" 2>/dev/null | grep -q ': installed' ||
+			echo "  -> nothing installed for $KVER; see: journalctl -b -u $NAME"
 	fi
-	# Load everything back (btusb etc. pull in the new bluetooth.ko).
-	for m in "${mods[@]}"; do modprobe "$m" 2>/dev/null || true; done
-	modprobe btusb 2>/dev/null || true
-	systemctl start bluetooth.service || true
 }
 
 case ${1:-} in
@@ -87,26 +71,22 @@ if dkms status "$NAME/$VERSION" | grep -q .; then
 fi
 rm -rf "/usr/src/$NAME-$VERSION"
 mkdir -p "/usr/src/$NAME-$VERSION"
-cp -a "$HERE"/{dkms.conf,Makefile,patches,scripts} "/usr/src/$NAME-$VERSION/"
+cp -a "$HERE"/{dkms.conf,Makefile,patches,scripts,systemd} "/usr/src/$NAME-$VERSION/"
 dkms add "$NAME/$VERSION"
 
-say "Building for $KVER (downloads the matching Bluetooth source once)"
-if ! dkms build "$NAME/$VERSION" -k "$KVER"; then
-	warn "build failed; see /var/lib/dkms/$NAME/$VERSION/build/make.log"
-	exit 1
-fi
-dkms install "$NAME/$VERSION" -k "$KVER" --force
+# DKMS rebuilds the module whenever dnf installs a kernel. That can fail
+# (e.g. offline updates run without network, so the kernel source can't be
+# downloaded), so a boot service re-checks the running kernel once the
+# network is up, rebuilds if needed, and swaps the module in.
+say "Installing the boot check ($NAME.service)"
+install -D -m 0755 "$HERE/scripts/ensure.sh" "$LIBEXEC/ensure.sh"
+install -D -m 0644 "$HERE/systemd/$NAME.service" "$UNIT"
+command -v restorecon >/dev/null && restorecon -R "$LIBEXEC" "$UNIT" 2>/dev/null || true
+systemctl daemon-reload
+systemctl enable "$NAME.service"
 
-# Make sure the DKMS copy wins over the stock module, whatever directory
-# this DKMS version installs into.
-path=$(find "/lib/modules/$KVER" -path "*/kernel/net/bluetooth" -prune -o \
-	-name 'bluetooth.ko*' -print 2>/dev/null | head -n1)
-if [[ -n $path ]]; then
-	dir=$(dirname "${path#/lib/modules/$KVER/}")
-	echo "override bluetooth * ${dir%%/*}" >"$DEPMOD_CONF"
-	depmod -a "$KVER"
-fi
-say "Installed: $(modinfo -k "$KVER" -n bluetooth)"
+say "Building for $KVER (downloads the matching Bluetooth source once)"
+"$LIBEXEC/ensure.sh" --kernel "$KVER" || exit 1
 
 # Secure Boot: DKMS signs the module with its own key, which must be enrolled once.
 if command -v mokutil >/dev/null && mokutil --sb-state 2>/dev/null | grep -qi enabled; then
@@ -123,7 +103,7 @@ if command -v mokutil >/dev/null && mokutil --sb-state 2>/dev/null | grep -qi en
 fi
 
 if [[ ${1:-} == --reload ]]; then
-	reload_bluetooth
+	"$LIBEXEC/ensure.sh" --reload
 	status
 else
 	say "Done. Reboot (or run: sudo $0 --reload) to load the patched module."

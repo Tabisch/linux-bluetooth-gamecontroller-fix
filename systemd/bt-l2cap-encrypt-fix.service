@@ -1,0 +1,15 @@
+[Unit]
+Description=Keep the patched Bluetooth module (bt-l2cap-encrypt-fix) installed for the running kernel
+Documentation=https://github.com/Tabisch/linux-bluetooth-gamecontroller-fix
+# Building may need to download the kernel's Bluetooth source.
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# simple, not oneshot: a rebuild after a kernel update takes a few minutes
+# and must not hold up the rest of the boot.
+Type=simple
+ExecStart=/usr/local/libexec/bt-l2cap-encrypt-fix/ensure.sh --reload
+
+[Install]
+WantedBy=multi-user.target
